@@ -405,7 +405,8 @@ export CIVITAI_API_KEY=...
 
 Without it the lookup still reports the match, logs `download-failed`, and `identity: auto`
 falls back to IPAdapter with `reference.png`. `lora: <filename>` picks a file already under the
-pod's `models/loras` (copy your own LoRAs there with FileBrowser on port 8080 or `runpodctl send`).
+pod's `models/loras` (copy your own LoRAs there with FileBrowser on port 8080 or `runpodctl send`; `pod create` gives
+FileBrowser a random admin password, kept in `cache/pod_filebrowser_password.txt`).
 
 Override order per character: `lora: none` disables; `lora: file.safetensors` uses a local file;
 `lora: https://civitai.com/models/123?modelVersionId=456` or `lora: 123` downloads that one;
