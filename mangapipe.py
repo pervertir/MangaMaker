@@ -187,6 +187,7 @@ def pod_cmd(cfg: Config, action: str, cmdline: str = "") -> int:
         else:
             info = pod.create(log)
             log(f"created {info.get('id')} ({info.get('gpu', '')})")
+            log(f"FileBrowser (port 8080): user admin, password in {pod.cfg.cache_dir / 'pod_filebrowser_password.txt'}")
         log("next: mangapipe pod setup   (installs nodes + models, ~12 GB, first time only)")
         return 0
     if action == "status":

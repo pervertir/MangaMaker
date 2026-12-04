@@ -55,6 +55,18 @@ ASSET_DIRS = {
     "speedlines": "SpeedLines",
 }
 NAME_RE = re.compile(r"^(?!\.)[A-Za-z0-9_\-. ]{1,80}$")   # no leading dot: "..", ".git", ".env"
+REF_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".glb"}
+UPLOAD_EXT = (".png", ".jpg", ".jpeg", ".webp")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def check_image(data: bytes) -> None:
+    """Refuse an upload that is not a picture Pillow can decode, before anything is written."""
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+    except Exception as e:  # noqa: BLE001
+        raise ValueError("not a PNG, JPEG or WebP image") from e
 
 
 # ------------------------------------------------------------------------------ images
@@ -70,6 +82,9 @@ def resolve_ref(ref: str) -> Path:
     p = (base / rel).resolve()
     if base.resolve() not in p.parents:
         raise ValueError(f"image ref outside its folder: {ref!r}")
+    # refs name pictures and 3D models only: never config, keys, .git or .env next to them
+    if p.suffix.lower() not in REF_EXT or any(part.startswith(".") for part in p.relative_to(base.resolve()).parts):
+        raise ValueError(f"not an image ref: {ref!r}")
     if not p.is_file():
         raise FileNotFoundError(ref)
     return p
@@ -242,6 +257,8 @@ def library_save(body: dict) -> dict:
 
 def library_upload(fname: str, kind: str, data: bytes) -> dict:
     ext = Path(fname).suffix.lower()
+    if ext != ".svg":
+        check_image(data)
     ref = LIBRARY.put_blob(data, ext)
     w, h = image_size(resolve_ref(ref))
     return LIBRARY.add_image(kind or "prop", Path(fname).stem[:80], ref, w, h, tags=words(Path(fname).stem))
@@ -391,8 +408,9 @@ def save_custom_pose(pose: dict) -> dict:
 def save_upload(fname: str, data: bytes) -> Path:
     fname = Path(fname).name
     stem, ext = Path(fname).stem, Path(fname).suffix.lower()
-    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+    if ext not in UPLOAD_EXT:
         raise ValueError("png, jpg or webp only")
+    check_image(data)
     UPLOADS.mkdir(parents=True, exist_ok=True)
     stem = re.sub(r"[^A-Za-z0-9_\-]", "_", stem)[:60] or "upload"
     dest, k = UPLOADS / f"{stem}{ext}", 1
@@ -696,6 +714,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")                      # no clickjacking the editor
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")   # other sites can't embed its images or data
+        if ctype.startswith(("image/", "application/octet-stream", "model/")):   # an SVG or blob opened on its own runs no script here
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
         self.end_headers()
         self.wfile.write(body)
 
@@ -867,107 +887,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": str(e)}, 400)
 
     def do_POST(self):
-        u = urlparse(self.path)
-        q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        try:
-            if u.path == "/api/project":
-                doc = self.jbody()
-                name = q.get("name", "")
-                if not NAME_RE.match(name):
-                    return self.json({"error": "project name: letters, digits, space, _ - . only"}, 400)
-                d = PROJECTS / name
-                d.mkdir(parents=True, exist_ok=True)
-                (d / "project.json").write_text(json.dumps(doc, indent=1))
-                return self.json({"ok": True, "path": str(d / "project.json")})
-            if u.path == "/api/export/page":
-                name, n = q["name"], int(q["n"])
-                if not NAME_RE.match(name):
-                    return self.json({"error": "bad name"}, 400)
-                d = PROJECTS / name
-                d.mkdir(parents=True, exist_ok=True)
-                dest = d / f"{'spread' if q.get('spread') else 'page'}_{n:02d}.png"
-                if "bands" in q:
-                    k, count = int(q["band"]), int(q["bands"])
-                    if not (0 <= k < count <= 64):
-                        return self.json({"error": "bad band"}, 400)
-                    (d / f".{dest.stem}.band{k:02d}.png").write_bytes(self.body())
-                    parts = [d / f".{dest.stem}.band{j:02d}.png" for j in range(count)]
-                    if not all(p.exists() for p in parts):
-                        return self.json({"ok": True, "band": k})
-                    ims = [Image.open(p).convert("RGB") for p in parts]
-                    im = Image.new("RGB", (ims[0].width, sum(i.height for i in ims)), "white")
-                    y = 0
-                    for i in ims:
-                        im.paste(i, (0, y))
-                        y += i.height
-                    for p in parts:
-                        p.unlink()
-                else:
-                    im = Image.open(io.BytesIO(self.body())).convert("RGB")
-                im.save(dest)
-                return self.json({"ok": True, "path": str(dest)})
-            if u.path == "/api/export/pdf":
-                name, count = q["name"], int(q["count"])
-                d = PROJECTS / name
-                files = [d / f"page_{n:02d}.png" for n in range(1, count + 1)]
-                missing = [f.name for f in files if not f.exists()]
-                if missing:
-                    return self.json({"error": f"missing {', '.join(missing)}"}, 400)
-                ims = [Image.open(f).convert("RGB") for f in files]
-                dest = d / f"{name}.pdf"
-                ims[0].save(dest, save_all=True, append_images=ims[1:], resolution=float(q.get("dpi", 300)))
-                return self.json({"ok": True, "path": str(dest)})
-            if u.path == "/api/import":
-                name = q.get("script", "")
-                p = (ROOT / "scripts" / name).resolve()
-                if (ROOT / "scripts").resolve() not in p.parents or not p.exists():
-                    return self.json({"error": "script not found"}, 404)
-                return self.json(import_script(p))
-            if u.path == "/api/upload":
-                fname = Path(q.get("name", "upload.png")).name
-                stem, ext = Path(fname).stem, Path(fname).suffix.lower()
-                if ext not in (".png", ".jpg", ".jpeg", ".webp"):
-                    return self.json({"error": "png, jpg or webp only"}, 400)
-                UPLOADS.mkdir(parents=True, exist_ok=True)
-                stem = re.sub(r"[^A-Za-z0-9_\-]", "_", stem)[:60] or "upload"
-                dest = UPLOADS / f"{stem}{ext}"
-                k = 1
-                while dest.exists():
-                    dest = UPLOADS / f"{stem}_{k}{ext}"
-                    k += 1
-                dest.write_bytes(self.body())
-                with Image.open(dest) as im:
-                    w, h = im.size
-                return self.json({"ref": mp_ref(dest), "name": dest.stem, "w": w, "h": h})
-            if u.path == "/api/shot/yaml":
-                body = self.jbody()
-                d = shot_dir(body["name"])
-                yaml.safe_load(body["yaml"])  # refuse broken YAML before writing
-                side = next((d / n for n in SIDECAR_NAMES if (d / n).exists()), d / "shot.yaml")
-                side.write_text(body["yaml"], encoding="utf-8")
-                return self.json({"ok": True})
-            if u.path == "/api/shot/new":
-                return self.json(create_shot(self.jbody()))
-            if u.path == "/api/cast":
-                return self.json({"cast": json.loads(CAST.read_text(encoding="utf-8")) if CAST.exists() else []})
-            if u.path == "/api/pose/scene":
-                p = shot_dir(q.get("name", "")) / "pose_scene.json"
-                return self.json(json.loads(p.read_text()) if p.exists() else {"error": "no scene"}, 200 if p.exists() else 404)
-            if u.path.startswith("/api/jobs/"):
-                job = JOBS.get(u.path.rsplit("/", 1)[-1])
-                if not job:
-                    return self.json({"error": "no such job"}, 404)
-                since = int(q.get("since", 0))
-                return self.json({**{k: job[k] for k in ("id", "label", "done", "code")}, "lines": job["lines"][since:], "next": len(job["lines"])})
-            if u.path == "/api/jobs":
-                return self.json([{k: j[k] for k in ("id", "label", "done", "code", "started")} for j in JOBS.values()])
-            return self.json({"error": "not found"}, 404)
-        except (FileNotFoundError, KeyError) as e:
-            return self.json({"error": f"not found: {e}"}, 404)
-        except Exception as e:  # noqa: BLE001
-            return self.json({"error": str(e)}, 400)
-
-    def do_POST(self):
         if not self.allowed(write=True):
             return self.refuse()
         u = urlparse(self.path)
@@ -1016,6 +935,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(export_livemanga(name, self.jbody()))
             if u.path == "/api/export/pdf":
                 name, count = q["name"], int(q["count"])
+                if not NAME_RE.match(name) or not 1 <= count <= 2000:
+                    return self.json({"error": "bad name"}, 400)
                 d = PROJECTS / name
                 files = [d / f"page_{n:02d}.png" for n in range(1, count + 1)]
                 missing = [f.name for f in files if not f.exists()]
@@ -1023,7 +944,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"missing {', '.join(missing)}"}, 400)
                 ims = [Image.open(f).convert("RGB") for f in files]
                 dest = d / f"{name}.pdf"
-                ims[0].save(dest, save_all=True, append_images=ims[1:], resolution=float(q.get("dpi", 300)))
+                ims[0].save(dest, save_all=True, append_images=ims[1:], resolution=min(max(float(q.get("dpi", 300)), 72.0), 1200.0))
                 return self.json({"ok": True, "path": str(dest)})
             if u.path == "/api/export/book":
                 name = q.get("name", "")
@@ -1041,18 +962,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "script not found"}, 404)
                 return self.json(import_script(p))
             if u.path == "/api/upload":
-                fname = Path(q.get("name", "upload.png")).name
-                stem, ext = Path(fname).stem, Path(fname).suffix.lower()
-                if ext not in (".png", ".jpg", ".jpeg", ".webp"):
-                    return self.json({"error": "png, jpg or webp only"}, 400)
-                UPLOADS.mkdir(parents=True, exist_ok=True)
-                stem = re.sub(r"[^A-Za-z0-9_\-]", "_", stem)[:60] or "upload"
-                dest = UPLOADS / f"{stem}{ext}"
-                k = 1
-                while dest.exists():
-                    dest = UPLOADS / f"{stem}_{k}{ext}"
-                    k += 1
-                dest.write_bytes(self.body())
+                dest = save_upload(q.get("name", "upload.png"), self.body())
                 with Image.open(dest) as im:
                     w, h = im.size
                 LIBRARY.seed([upload_entry(dest)])
@@ -1404,7 +1314,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0 inside a container; the editor has no login)")
+    ap.add_argument("--allow-remote", action="store_true",
+                    help="listen on a non-loopback address anyway (only inside a container whose port is published to 127.0.0.1)")
     a = ap.parse_args()
+    if a.host not in LOOPBACK_HOSTS and not a.allow_remote:
+        sys.stderr.write(f"mangapipe-ui: refusing to listen on {a.host}: the editor has no login, so anyone who can reach "
+                         "that address could read and change your work and start the GPU pod. Keep the default 127.0.0.1, "
+                         "or pass --allow-remote inside a container that publishes the port to 127.0.0.1 only.\n")
+        sys.exit(2)
     threading.Thread(target=warm, daemon=True).start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"MangaMaker on http://{a.host}:{a.port}", flush=True)

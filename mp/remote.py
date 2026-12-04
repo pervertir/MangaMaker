@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import shlex
 import subprocess
 from pathlib import Path
@@ -28,6 +30,7 @@ class Pod:
         self.ssh_key = Path(r.get("ssh_key", "~/.runpod/ssh/runpodctl-ssh-key")).expanduser()
         self.comfy_dir = r.get("comfy_dir", "/workspace/runpod-slim/ComfyUI")
         self.create_args = r.get("create_args", [])
+        self.cfg = cfg
         self._info = None
 
     # ---------------------------------------------------------------- lookup
@@ -91,15 +94,31 @@ class Pod:
             return False
 
     def remote_download(self, url: str, dest: str, bearer: str | None = None) -> None:
-        """curl on the pod straight into dest (atomic via .part)."""
-        auth = f"-H 'Authorization: Bearer {bearer}'" if bearer else ""
+        """curl on the pod straight into dest (atomic via .part). The script goes over ssh's stdin and the
+        key reaches curl as a config file on its stdin, so it is on no command line here or on the pod."""
+        if bearer and not all(c.isalnum() or c in "-_." for c in bearer):
+            raise RemoteError("the Civitai API key has unexpected characters")
+        part = shlex.quote(dest + ".part")
         script = (
-            f"set -e; mkdir -p $(dirname {shlex.quote(dest)}); "
-            f"curl -L --fail --retry 3 {auth} -o {shlex.quote(dest + '.part')} {shlex.quote(url)}; "
-            f"head -c 16 {shlex.quote(dest + '.part')} | tail -c 8 | head -c 1 | grep -q '{{' || (echo 'not a safetensors file' >&2; rm -f {shlex.quote(dest + '.part')}; exit 2); "
-            f"mv {shlex.quote(dest + '.part')} {shlex.quote(dest)}; ls -la {shlex.quote(dest)}"
+            f"set -e\nmkdir -p \"$(dirname {shlex.quote(dest)})\"\n"
+            f"curl -K - -L --fail --retry 3 -o {part} {shlex.quote(url)} <<'CURLCFG'\n"
+            + (f'header = "Authorization: Bearer {bearer}"\n' if bearer else "")
+            + "CURLCFG\n"
+            f"head -c 16 {part} | tail -c 8 | head -c 1 | grep -q '{{' || {{ echo 'not a safetensors file' >&2; rm -f {part}; exit 2; }}\n"
+            f"mv {part} {shlex.quote(dest)}; ls -la {shlex.quote(dest)}\n"
         )
-        self.ssh(script, timeout=3600)
+        self.ssh_script(script, timeout=3600)
+
+    def filebrowser_password(self) -> str:
+        """The pod image's FileBrowser (port 8080, published through RunPod's proxy) logs in as admin with
+        a well-known default password. New pods get a random one instead, kept in the cache folder."""
+        f = Path(self.cfg.cache_dir) / "pod_filebrowser_password.txt"
+        if not f.is_file() or not f.read_text().strip():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(secrets.token_urlsafe(18) + "\n")
+        return f.read_text().strip()
 
     # ------------------------------------------------------------- lifecycle
     # GPUs of the same class as the default (24 GB or more, fast enough for SDXL), best value first. Used in
@@ -127,6 +146,8 @@ class Pod:
         base = ["runpodctl", "pod", "create", "--name", self.name, "--image", r.get("image", "runpod/comfyui:1.3.3-comfyuiv0.30.0-cuda12.8"),
                 "--ports", "8188/http,8080/http,8888/http,22/tcp",
                 "--container-disk-in-gb", str(r.get("container_disk_gb", 60)), "--volume-mount-path", "/workspace"]
+        env = {"FILEBROWSER_PASSWORD": self.filebrowser_password(), **(r.get("env") or {})}
+        base += ["--env", json.dumps(env)]
         vol = r.get("network_volume_id")
         if vol:
             base += ["--network-volume-id", vol]

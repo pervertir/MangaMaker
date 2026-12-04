@@ -330,6 +330,8 @@ def t_place_renders(a: dict) -> dict:
         for l in pg["layers"]:
             if l.get("type") != "panel" or not l.get("shot"):
                 continue
+            if not srv.NAME_RE.match(str(l["shot"])):
+                continue
             out = ROOT / "shots" / l["shot"] / "out"
             rs = sorted([p for p in out.glob("render_*.png") if not p.stem.endswith("_base")], key=lambda p: p.stat().st_mtime) if out.exists() else []
             if not rs or (l.get("image") and l.get("lockImage")):

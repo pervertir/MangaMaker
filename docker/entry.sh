@@ -36,6 +36,14 @@ if [ -z "${JUPYTER_PASSWORD:-}" ] && [ "${JUPYTER_DISABLE_AUTH:-}" != "true" ] &
     export JUPYTER_PASSWORD=$(cat "$PWF")
     echo "[manga] JupyterLab on :8888, token in $PWF (set JUPYTER_PASSWORD to choose your own)"
 fi
+# FileBrowser (:8080, public through RunPod's proxy) would otherwise take the image's well-known default.
+if [ -z "${FILEBROWSER_PASSWORD:-}" ]; then
+    FBF=/workspace/runpod-slim/filebrowser_password.txt
+    mkdir -p /workspace/runpod-slim
+    [ -s "$FBF" ] || { openssl rand -hex 12 > "$FBF"; chmod 600 "$FBF"; }
+    export FILEBROWSER_PASSWORD=$(cat "$FBF")
+    echo "[manga] FileBrowser on :8080, user admin, password in $FBF"
+fi
 mkdir -p /tmp/jupyter-checkpoints
 # Leftovers from before the checkpoint fix would still show up as fake models.
 find /workspace/runpod-slim/ComfyUI/models -type d -name .ipynb_checkpoints -prune -exec rm -rf {} + 2>/dev/null || true

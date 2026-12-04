@@ -33,7 +33,7 @@ services:
   mcp:
     profiles: ["mcp"]
     image: mangamaker-editor
-    command: ["./mangamaker-mcp", "--http", "--host", "0.0.0.0", "--port", "8766", "--token", "${MANGAMAKER_MCP_TOKEN:-change-me}"]
+    command: ["./mangamaker-mcp", "--http", "--host", "0.0.0.0", "--port", "8766", "--token", "${MANGAMAKER_MCP_TOKEN:?set MANGAMAKER_MCP_TOKEN to 16+ random characters}"]
     ports:
       - "127.0.0.1:8766:8766"
     environment:

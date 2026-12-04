@@ -22,7 +22,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MANGAPIPE_PYTHON=/usr/local/bin
 # fonts-comic-neue: the lettering font (the Mac default, Comic Sans, is not redistributable).
 RUN apt-get update && apt-get install -y --no-install-recommends zsh openssh-client ca-certificates curl fonts-comic-neue \
     && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "pillow>=10" "numpy>=1.26" "pyyaml>=6" "requests>=2.31"
+RUN pip install --no-cache-dir "pillow>=11.3" "numpy>=1.26" "pyyaml>=6" "requests>=2.32.4"
 # runpodctl drives the pod (create / start / stop). Its login is mounted at run time, never baked in.
 RUN set -eux; arch="$(dpkg --print-architecture)"; \
     if [ "$RUNPODCTL_VERSION" = latest ]; then base="https://github.com/runpod/runpodctl/releases/latest/download"; \
@@ -51,4 +51,4 @@ VOLUME ["/app/shots", "/app/pages", "/app/assets", "/app/cache"]
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8765/api/projects >/dev/null || exit 1
 # 0.0.0.0 inside the container; publish it on localhost only (the editor has no login): -p 127.0.0.1:8765:8765
-CMD ["./mangapipe-ui", "--host", "0.0.0.0", "--port", "8765"]
+CMD ["./mangapipe-ui", "--host", "0.0.0.0", "--allow-remote", "--port", "8765"]
